@@ -4,6 +4,8 @@ Display colored 3D models on the web. No dependencies, no build step, works offl
 
 Reads 3MF from PrusaSlicer including brush-painted colors, STL, and OBJ with MTL materials.
 
+**[Live demo](https://azuzula.github.io/view3mf/demo.html)**
+
 ---
 
 ## Layers
