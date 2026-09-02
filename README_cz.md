@@ -193,17 +193,10 @@ v.setPalette(v.palette.map(() => '#8C9098'));
 
 ---
 
-## Co knihovna neumí
+## Co knihovna zatím neumí
 
-Vědomě, aby zůstala malá a bez závislostí:
-
-- **STEP a IGES.** Nejsou to sítě trojúhelníků, ale plošné popisy. Převod
-  vyžaduje geometrické jádro (OpenCascade ve WebAssembly má kolem 10 MB).
-  Načti je do PrusaSliceru a ulož jako 3MF.
 - **Obrázkové textury z MTL.** Čte se jen základní barva `Kd`.
 - **Průhlednost.** Vyžadovala by třídění trojúhelníků při každém otočení.
-- **Ochranu modelu před stažením.** Nejde to principiálně — grafická karta
-  musí dostat celou geometrii. Posílej na web zjednodušenou síť.
 
 Odloženo na později: víc modelů na jedné podložce, instance a srovnávání,
 ukládání a odesílání obarveného modelu, ovládání světel.
