@@ -1,4 +1,4 @@
-# p3d
+# view3mf
 
 Zobrazení barevných 3D modelů na webu. Bez závislostí, bez buildu, funguje i bez internetu.
 
