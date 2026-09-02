@@ -4,6 +4,8 @@ Zobrazení barevných 3D modelů na webu. Bez závislostí, bez buildu, funguje 
 
 Čte 3MF z PrusaSliceru včetně malování štětcem, STL, a OBJ s materiály z MTL.
 
+**[Live demo](https://azuzula.github.io/view3mf/demo.html)**
+
 ---
 
 ## Rozdělení
