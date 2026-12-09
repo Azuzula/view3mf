@@ -13,11 +13,11 @@ Zobrazení barevných 3D modelů na webu. Bez závislostí, bez buildu, funguje 
 Tři soubory, každý použitelný sám o sobě. Načítají se obyčejným `<script>` a
 zapisují se do globálního objektu `View3mf`.
 
-| soubor | velikost | závisí na | k čemu |
-|---|---|---|---|
-| `view3mf-parser.js` | ~27 kB | na ničem | soubor dovnitř, trojúhelníky a paleta ven |
-| `view3mf-viewer.js` | ~22 kB | tvar dat z parseru | vykreslení na canvas, kamera, podložka |
-| `view3mf-panel.js` | ~7 kB | viewer | hotový panel s paletou, volitelný |
+| soubor | závisí na | k čemu |
+|---|---|---|
+| `view3mf-parser.js` | na ničem | soubor dovnitř, trojúhelníky a paleta ven |
+| `view3mf-viewer.js` | tvar dat z parseru | vykreslení na canvas, kamera, podložka |
+| `view3mf-panel.js` | viewer | hotový panel s paletou, volitelný |
 
 Parser nic neví o vykreslování. Viewer nic neví o souborech ani o UI. Panel je
 jen pohodlí — kdo má vlastní vzhled, nepoužije ho a volá `viewer.setColor()`.
