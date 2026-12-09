@@ -13,11 +13,11 @@ Reads 3MF from PrusaSlicer including brush-painted colors, STL, and OBJ with MTL
 Three files, each usable on its own. Load them with a plain `<script>` tag;
 they register themselves on the global `View3mf` object.
 
-| file | size | depends on | what it does |
-|---|---|---|---|
-| `view3mf-parser.js` | ~27 kB | nothing | file in, triangles and palette out |
-| `view3mf-viewer.js` | ~22 kB | the data shape from the parser | renders to a canvas: camera, print bed |
-| `view3mf-panel.js` | ~7 kB | the viewer | ready-made palette panel, optional |
+| file | depends on | what it does |
+|---|---|---|
+| `view3mf-parser.js` | nothing | file in, triangles and palette out |
+| `view3mf-viewer.js` | the data shape from the parser | renders to a canvas: camera, print bed |
+| `view3mf-panel.js` | the viewer | ready-made palette panel, optional |
 
 The parser knows nothing about rendering. The viewer knows nothing about files
 or UI. The panel is pure convenience — if you have your own design, skip it
