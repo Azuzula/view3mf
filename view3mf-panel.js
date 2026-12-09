@@ -6,6 +6,7 @@
  *
  *   const panel = new View3mf.Panel(document.querySelector('#paleta'), viewer, {
  *     gloss: true,           // ukázat posuvník lesku
+ *     opacity: true,         // ukázat posuvník průhlednosti
  *     onChange(i, hex) {}    // vlastní reakce
  *   });
  *   panel.update();          // po viewer.setModel()
@@ -78,8 +79,10 @@ class Panel {
     this.viewer = viewer;
     this.opt = Object.assign({
       gloss: false,
+      opacity: false,
       actions: true,
-      labels: { random: 'Náhodná paleta', reset: 'Původní', gloss: 'Lesk' },
+      labels: { random: 'Náhodná paleta', reset: 'Původní', gloss: 'Lesk',
+                opacity: 'Průhlednost' },
       onChange: null,
     }, options || {});
     this.original = null;
@@ -150,17 +153,26 @@ class Panel {
     this.el.appendChild(this.barEl);
     this._bar(counts);
 
-    if (this.opt.gloss) {
+    const slider = (label, value, onInput) => {
       const wrap = document.createElement('div');
       wrap.className = 'v3mp-gloss';
       const lab = document.createElement('span');
-      lab.textContent = this.opt.labels.gloss;
+      lab.textContent = label;
       const sl = document.createElement('input');
       sl.type = 'range'; sl.min = 0; sl.max = 100;
-      sl.value = Math.round((v.opt.material.gloss || 0) * 100);
-      sl.addEventListener('input', () => v.setMaterial(null, { gloss: sl.value/100 }));
+      sl.value = value;
+      sl.addEventListener('input', () => onInput(sl.value/100));
       wrap.append(lab, sl);
       this.el.appendChild(wrap);
+    };
+    if (this.opt.gloss)
+      slider(this.opt.labels.gloss, Math.round((v.opt.material.gloss || 0) * 100),
+             g => v.setMaterial(null, { gloss: g }));
+    if (this.opt.opacity) {
+      // posuvník ukazuje průhlednost (0 = plné), viewer pracuje s neprůhledností
+      const op = v.opacity && v.opacity.length ? v.opacity[0] : 1;
+      slider(this.opt.labels.opacity, Math.round((1 - op) * 100),
+             t => v.setMaterial(null, { opacity: 1 - t }));
     }
 
     if (this.opt.actions) {

@@ -99,6 +99,9 @@ canvas:active{cursor:grabbing}
 
       <label for="gloss">Lesk</label>
       <input type="range" id="gloss" min="0" max="100" value="18">
+
+      <label for="transp">Průhlednost</label>
+      <input type="range" id="transp" min="0" max="100" value="0">
     </div>
   </div>
 
@@ -154,9 +157,9 @@ canvas:active{cursor:grabbing}
   <div id="err"></div>
 </main>
 
-<script src="view3mf-parser.js"></script>
-<script src="view3mf-viewer.js"></script>
-<script src="view3mf-panel.js"></script>
+<script src="view3mf-parser.js?v=1.2.0"></script>
+<script src="view3mf-viewer.js?v=1.2.0"></script>
+<script src="view3mf-panel.js?v=1.2.0"></script>
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
@@ -232,6 +235,7 @@ function updateFit(){
 $('up').addEventListener('change', e => { viewer.setOptions({ upAxis: e.target.value }); updateFit(); });
 $('mode').addEventListener('change', e => viewer.setOptions({ controls: { mode: e.target.value } }));
 $('gloss').addEventListener('input', e => viewer.setMaterial(null, { gloss: e.target.value/100 }));
+$('transp').addEventListener('input', e => viewer.setMaterial(null, { opacity: 1 - e.target.value/100 }));
 
 function bedPatch(){
   return { bed: {

@@ -139,14 +139,27 @@ void main(){
          : '#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n') +
 `${VIN} vec3 vP; ${VIN} float vU;` + (deriv ? '' : ` ${VIN} vec3 vN;`) + `
 uniform vec3 uEye; uniform vec3 uKey; uniform vec3 uFill;
-uniform float uAmbient; uniform sampler2D uPal;
-` + (es3 ? 'out vec4 fragColor;' : '') + `
+uniform float uAmbient; uniform sampler2D uPal; uniform float uPass;
+` + (es3 ? `out vec4 fragColor;
+uniform highp sampler2D uDPrev; uniform highp sampler2D uDOpq; uniform int uPeel;` : '') + `
 void main(){
+` + (es3 ? `  // Depth peeling: vrstva se bere jen za tou předchozí a před neprůhlednou
+  // scénou. uPeel: 0 vypnuto, 1 první vrstva, 2 další vrstvy a zbytek.
+  if(uPeel > 0){
+    ivec2 px = ivec2(gl_FragCoord.xy);
+    float z = gl_FragCoord.z;
+    if(z >= texelFetch(uDOpq, px, 0).r) discard;
+    if(uPeel >= 2 && z <= texelFetch(uDPrev, px, 0).r) discard;
+  }
+` : '') + `
+  // tabulka barev má dva řádky: barva + lesk, pod tím neprůhlednost
+  float op = ${TEX}(uPal, vec2(vU, 0.75)).r;
+
   vec3 n = ` + (deriv ? 'normalize(cross(dFdx(vP), dFdy(vP)))' : 'normalize(vN)') + `;
   vec3 v = normalize(uEye - vP);
   if(dot(n, v) < 0.0) n = -n;
 
-  vec4 pal = ${TEX}(uPal, vec2(vU, 0.5));
+  vec4 pal = ${TEX}(uPal, vec2(vU, 0.25));
   vec3 c = pal.rgb;
   float gloss = pal.a;
 
@@ -157,9 +170,26 @@ void main(){
   float sp = pow(max(dot(reflect(-uKey, n), v), 0.0), sh) * gloss * 0.9;
 
   vec3 col = c * min(d, 1.06) + f + sp;
-  ` + (es3 ? 'fragColor' : 'gl_FragColor') + ` = vec4(col, 1.0);
+  // odlesk zůstává vidět i na hodně průhledné barvě, jako u skla
+  float a = uPass < 0.5 ? 1.0 : min(1.0, op + sp*0.8 + f*0.5*op);
+  ` + (es3 ? 'fragColor = uPeel > 0 ? vec4(col*a, a) : vec4(col, a);'
+           : 'gl_FragColor = vec4(col, a);') + `
 }`;
   return { vs, fs };
+}
+
+/** Celoplošný obdélník: přenese texturu pixel po pixelu (jen WebGL2). */
+function quadShaders() {
+  return {
+    vs: `#version 300 es
+in vec2 aP;
+void main(){ gl_Position = vec4(aP, 0.0, 1.0); }`,
+    fs: `#version 300 es
+precision highp float;
+uniform sampler2D uTex;
+out vec4 fragColor;
+void main(){ fragColor = texelFetch(uTex, ivec2(gl_FragCoord.xy), 0); }`,
+  };
 }
 
 function bedShaders(es3) {
@@ -192,7 +222,12 @@ const DEFAULTS = {
   preserveDrawingBuffer: false,
   background: null,           // null = průhledné, jinak '#RRGGBB'
   ambient: 0.44,
-  material: { gloss: 0.18 },  // výchozí pro všechny barvy
+  material: { gloss: 0.18,    // výchozí pro všechny barvy
+              opacity: 1 },   // 1 = neprůhledné, 0 = neviditelné
+  transparency: {
+    layers: 6,                // kolik průhledných vrstev za sebou se počítá přesně;
+                              // 0 = jednoduchá rychlá metoda (bez WebGL2 vždy)
+  },
   controls: {
     mode: 'orbit',            // 'orbit' | 'turntable' | 'free'
     enabled: true,
@@ -257,6 +292,7 @@ class Viewer {
     this.model = null;
     this.palette = [];
     this.gloss = [];
+    this.opacity = [];
     this.mesh = null;
     this.needsRender = true;
     this.disposed = false;
@@ -298,6 +334,11 @@ class Viewer {
     const gl = this.gl, p = gl.createProgram();
     gl.attachShader(p, this._compile(gl.VERTEX_SHADER, src.vs));
     gl.attachShader(p, this._compile(gl.FRAGMENT_SHADER, src.fs));
+    // pevná místa atributů, ať si programy při přepínání nepletou buffery
+    gl.bindAttribLocation(p, 0, 'aPos');
+    gl.bindAttribLocation(p, 0, 'aP');
+    gl.bindAttribLocation(p, 1, 'aEx');
+    gl.bindAttribLocation(p, 2, 'aNrm');
     gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
     return p;
@@ -330,7 +371,24 @@ class Viewer {
       uAmbient: gl.getUniformLocation(P,'uAmbient'),
       uPal: gl.getUniformLocation(P,'uPal'),
       uPalW: gl.getUniformLocation(P,'uPalW'),
+      uPass: gl.getUniformLocation(P,'uPass'),
+      uPeel: gl.getUniformLocation(P,'uPeel'),
+      uDPrev: gl.getUniformLocation(P,'uDPrev'),
+      uDOpq: gl.getUniformLocation(P,'uDOpq'),
     };
+
+    // přesná průhlednost (depth peeling) potřebuje WebGL2
+    this.peel = null;
+    this.canPeel = mode === 'es3';
+    if (this.canPeel) {
+      try {
+        this.quadProg = this._program(quadShaders());
+        this.quadLoc = { uTex: gl.getUniformLocation(this.quadProg, 'uTex') };
+        this.quadBuf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, 1,1, -1,-1, 1,1, -1,1]), gl.STATIC_DRAW);
+      } catch (e) { console.warn('View3mf: přesná průhlednost nejde, použije se jednoduchá.', e); this.canPeel = false; }
+    }
 
     this.bedProg = this._program(bedShaders(this.isGL2));
     this.bedLoc = {
@@ -402,8 +460,31 @@ class Viewer {
   setModel(model) {
     const gl = this.gl;
     this.model = model;
-    const P = model.positions;
-    const n = P.length / 9;
+    const P0 = model.positions, F = model.faceExtruder;
+    const n = P0.length / 9;
+
+    /* Trojúhelníky se do grafiky posílají seřazené podle barvy. Každá barva
+       je pak jeden souvislý úsek a průhledné barvy se dají kreslit zvlášť,
+       aniž by se kvůli nim znovu procházel celý model. Model sám zůstává
+       beze změny, řadí se jen kopie pro grafickou kartu.                  */
+    let maxE = 1;
+    for (let f = 0; f < n; f++) { const e = F[f] || 1; if (e > maxE) maxE = e; }
+    const start = new Int32Array(maxE + 2);
+    for (let f = 0; f < n; f++) start[(F[f] || 1) + 1]++;
+    for (let e = 1; e <= maxE + 1; e++) start[e] += start[e-1];
+    const ranges = [];
+    for (let e = 1; e <= maxE; e++) {
+      const c = start[e+1] - start[e];
+      if (c) ranges.push({ ex: e - 1, first: start[e]*3, count: c*3 });
+    }
+    const P = new Float32Array(n*9);
+    const E = new Float32Array(n*3);
+    const fill = start.slice();
+    for (let f = 0; f < n; f++) {
+      const e = F[f] || 1, d = fill[e]++;
+      P.set(P0.subarray(f*9, f*9 + 9), d*9);
+      E[d*3] = E[d*3+1] = E[d*3+2] = e - 1;
+    }
 
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buf.pos);
     gl.bufferData(gl.ARRAY_BUFFER, P, gl.STATIC_DRAW);
@@ -423,15 +504,10 @@ class Viewer {
 
     // Float32 místo Uint16: převod celého čísla na float v atributu je sice
     // podle specifikace v pořádku, ale mezi prohlížeči je hůř prošlapaný.
-    const E = new Float32Array(n*3);
-    for (let f = 0; f < n; f++) {
-      const e = Math.max(0, (model.faceExtruder[f] || 1) - 1);
-      E[f*3] = e; E[f*3+1] = e; E[f*3+2] = e;
-    }
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buf.ex);
     gl.bufferData(gl.ARRAY_BUFFER, E, gl.STATIC_DRAW);
 
-    this.mesh = { count: n*3 };
+    this.mesh = { count: n*3, ranges };
     this._placeModel();
     this.setPalette(model.palette);
     this.resetView();
@@ -484,6 +560,8 @@ class Viewer {
     this.palette = (palette || []).slice();
     if (!this.gloss.length || this.gloss.length !== this.palette.length)
       this.gloss = this.palette.map(() => this.opt.material.gloss);
+    if (!this.opacity.length || this.opacity.length !== this.palette.length)
+      this.opacity = this.palette.map(() => this._defOpacity());
     this._uploadPalette();
     return this;
   }
@@ -493,27 +571,59 @@ class Viewer {
     this._uploadPalette();
     return this;
   }
-  /** @param {number|null} index — null nastaví všem */
+  /**
+   * @param {number|null} index — null nastaví všem
+   * @param {{gloss?:number, opacity?:number}} props — obojí 0–1
+   */
   setMaterial(index, props) {
-    const g = props && props.gloss;
-    if (g === undefined) return this;
-    if (index === null || index === undefined) this.gloss = this.palette.map(() => g);
-    else if (index >= 0 && index < this.gloss.length) this.gloss[index] = g;
-    this._uploadPalette();
+    if (!props) return this;
+    const all = index === null || index === undefined;
+    const put = (arr, v) => {
+      if (v === undefined) return false;
+      v = clamp(+v || 0, 0, 1);
+      if (all) arr.fill(v);
+      else if (index >= 0 && index < arr.length) arr[index] = v;
+      return true;
+    };
+    const a = put(this.gloss, props.gloss), b = put(this.opacity, props.opacity);
+    // nastavení pro všechny platí i pro další načtené modely
+    if (all && (a || b)) {
+      const m = Object.assign({}, this.opt.material);
+      if (a) m.gloss = this.gloss.length ? this.gloss[0] : clamp(+props.gloss || 0, 0, 1);
+      if (b) m.opacity = this.opacity.length ? this.opacity[0] : clamp(+props.opacity || 0, 0, 1);
+      this.opt = Object.assign({}, this.opt, { material: m });
+    }
+    if (a || b) this._uploadPalette();
     return this;
+  }
+
+  /** Neprůhlednost jedné barvy (0–1), bez indexu pole všech. */
+  getOpacity(index) {
+    return index === undefined ? this.opacity.slice() : this.opacity[index];
+  }
+
+  _defOpacity() {
+    const o = this.opt.material.opacity;
+    return o === undefined ? 1 : clamp(+o || 0, 0, 1);
   }
 
   _uploadPalette() {
     const gl = this.gl;
     const w = Math.max(1, this.palette.length);
-    const px = new Uint8Array(w*4);
+    // řádek 0: RGB + lesk, řádek 1: neprůhlednost v červeném kanálu
+    const px = new Uint8Array(w*8);
+    let transparent = false;
     for (let i = 0; i < w; i++) {
       const [r,g,b] = hexToRGB(this.palette[i] || '#CCCCCC');
       px[i*4] = r; px[i*4+1] = g; px[i*4+2] = b;
       px[i*4+3] = Math.round(clamp(this.gloss[i] ?? this.opt.material.gloss, 0, 1) * 255);
+      const op = Math.round(clamp(this.opacity[i] ?? this._defOpacity(), 0, 1) * 255);
+      px[(w+i)*4] = op; px[(w+i)*4+3] = 255;
+      if (op < 255) transparent = true;
     }
+    this.hasTransparent = transparent;
     gl.bindTexture(gl.TEXTURE_2D, this.palTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, px);
     gl.useProgram(this.prog);
     gl.uniform1f(this.loc.uPalW, w);
     this.needsRender = true;
@@ -531,6 +641,9 @@ class Viewer {
     if (patch && patch.material && patch.material.gloss !== undefined
         && (!before.material || before.material.gloss !== patch.material.gloss))
       this.setMaterial(null, { gloss: patch.material.gloss });
+    if (patch && patch.material && patch.material.opacity !== undefined
+        && (!before.material || before.material.opacity !== patch.material.opacity))
+      this.setMaterial(null, { opacity: patch.material.opacity });
     if (patch && patch.controls && patch.controls.mode) this._syncCamera();
     this.needsRender = true;
     return this;
@@ -718,24 +831,25 @@ class Viewer {
     gl.uniform3fv(this.loc.uKey,  norm(add(vd, add(scale(right,0.5), scale(up2,0.55)))));
     gl.uniform3fv(this.loc.uFill, norm(sub(vd, add(scale(right,0.8), scale(up2,0.3)))));
 
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.buf.pos);
-    gl.enableVertexAttribArray(this.loc.aPos);
-    gl.vertexAttribPointer(this.loc.aPos, 3, gl.FLOAT, false, 0, 0);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.buf.ex);
-    gl.enableVertexAttribArray(this.loc.aEx);
-    gl.vertexAttribPointer(this.loc.aEx, 1, gl.FLOAT, false, 0, 0);
-    if (!this.useDeriv && this.loc.aNrm >= 0) {
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.buf.nrm);
-      gl.enableVertexAttribArray(this.loc.aNrm);
-      gl.vertexAttribPointer(this.loc.aNrm, 3, gl.FLOAT, false, 0, 0);
-    }
+    this._bindModelAttribs();
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.palTex);
     gl.uniform1i(this.loc.uPal, 0);
 
+    // rozdělení barev na plné a průhledné (podle toho, co dostane grafika)
+    const opq = [], trn = [];
+    for (const r of this.mesh.ranges) {
+      const b = Math.round(clamp(this.opacity[r.ex] ?? 1, 0, 1) * 255);
+      if (b >= 255) opq.push(r); else if (b > 0) trn.push(r);
+    }
+    const drawRanges = list => { for (const r of list) gl.drawArrays(gl.TRIANGLES, r.first, r.count); };
+
+    /* 1) neprůhledné barvy: obyčejně, se zápisem do hloubky */
+    gl.uniform1f(this.loc.uPass, 0);
+    if (this.loc.uPeel) gl.uniform1i(this.loc.uPeel, 0);
     gl.disable(gl.BLEND);
     gl.depthMask(true);
-    gl.drawArrays(gl.TRIANGLES, 0, this.mesh.count);
+    drawRanges(opq);
 
     /* --- podložka: až po modelu, poloprůhledná, bez zápisu do hloubky,
            takže zespodu je model přes ni vidět --- */
@@ -761,6 +875,225 @@ class Viewer {
 
       gl.depthMask(true);
       gl.disable(gl.BLEND);
+    }
+
+    /* 3) průhledné barvy až nakonec */
+    if (trn.length) {
+      gl.useProgram(this.prog);
+      this._bindModelAttribs();
+      if (!this._drawPeeled(opq, trn, drawRanges)) this._drawSimpleTransparent(trn, drawRanges);
+    }
+  }
+
+  /** Kolik vrstev se má loupat; 0 = jednoduchá metoda. */
+  _peelLayers() {
+    if (!this.canPeel) return 0;
+    const t = this.opt.transparency || {};
+    return Math.max(0, Math.min(32, (t.layers ?? 6) | 0));
+  }
+
+  /**
+   * Jednoduchá metoda (WebGL1 nebo layers: 0): smíchat bez zápisu do hloubky,
+   * nejdřív odvrácené stěny, pak přivrácené. Rychlé, ale když je za sebou
+   * víc průhledných stěn, pořadí nesedí.
+   */
+  _drawSimpleTransparent(trn, drawRanges) {
+    const gl = this.gl;
+    gl.uniform1f(this.loc.uPass, 1);
+    gl.enable(gl.BLEND);
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA,
+                         gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
+    gl.enable(gl.CULL_FACE);
+    gl.cullFace(gl.FRONT);
+    drawRanges(trn);
+    gl.cullFace(gl.BACK);
+    drawRanges(trn);
+    gl.disable(gl.CULL_FACE);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+  }
+
+  /**
+   * Přesná průhlednost (depth peeling, jen WebGL2). Průhledné plochy se
+   * odloupávají po vrstvách od kamery: v každém průchodu se vezme nejbližší
+   * plocha za tou předchozí. Vrstvy se skládají zepředu dozadu, takže na
+   * pořadí trojúhelníků v souboru nezáleží. Co je za poslední vrstvou, se
+   * přimíchá najednou (tam už je chyba pořadí skoro neviditelná).
+   */
+  _drawPeeled(opq, trn, drawRanges) {
+    const layers = this._peelLayers();
+    if (!layers) return false;
+    const gl = this.gl, w = this.canvas.width, h = this.canvas.height;
+    const T = this._peelTargets(w, h);
+    if (!T) return false;
+
+    gl.disable(gl.BLEND);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthMask(true);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clearDepth(1);
+
+    // pomocné textury z minulého snímku odpojit, jinak by se četlo z toho,
+    // do čeho se právě zapisuje (WebGL to odmítne)
+    for (const u of [gl.TEXTURE1, gl.TEXTURE2, gl.TEXTURE3]) {
+      gl.activeTexture(u); gl.bindTexture(gl.TEXTURE_2D, null);
+    }
+    gl.activeTexture(gl.TEXTURE0);
+
+    // a) hloubka neprůhledné scény do textury
+    gl.bindFramebuffer(gl.FRAMEBUFFER, T.fbOpq);
+    gl.viewport(0, 0, w, h);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.colorMask(false, false, false, false);
+    gl.uniform1f(this.loc.uPass, 0);
+    gl.uniform1i(this.loc.uPeel, 0);
+    drawRanges(opq);
+    gl.colorMask(true, true, true, true);
+
+    // b) vyčistit sběrnou texturu
+    gl.bindFramebuffer(gl.FRAMEBUFFER, T.fbAcc);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, T.dOpq);
+    gl.uniform1i(this.loc.uDOpq, 2);
+    gl.uniform1i(this.loc.uDPrev, 1);
+    gl.uniform1f(this.loc.uPass, 1);
+
+    // skládání "pod" už nasbírané: nové = staré + (1 − alfa starého) × vrstva
+    const under = () => {
+      gl.enable(gl.BLEND);
+      gl.blendFuncSeparate(gl.ONE_MINUS_DST_ALPHA, gl.ONE, gl.ONE_MINUS_DST_ALPHA, gl.ONE);
+    };
+
+    // c) vrstvy
+    for (let i = 0; i < layers; i++) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, T.fbPeel[i & 1]);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, i ? T.dPeel[(i + 1) & 1] : T.dOpq);
+      gl.uniform1i(this.loc.uPeel, i ? 2 : 1);
+      gl.disable(gl.BLEND);
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthMask(true);
+      drawRanges(trn);
+
+      // vrstvu přidat pod to, co už je
+      gl.bindFramebuffer(gl.FRAMEBUFFER, T.fbAcc);
+      this._quad(T.cPeel, under);
+      gl.useProgram(this.prog);
+      this._bindModelAttribs();
+    }
+
+    // d) zbytek za poslední vrstvou najednou
+    gl.bindFramebuffer(gl.FRAMEBUFFER, T.fbAcc);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, T.dPeel[(layers - 1) & 1]);
+    gl.uniform1i(this.loc.uPeel, 2);
+    gl.disable(gl.DEPTH_TEST);
+    under();
+    drawRanges(trn);
+    gl.uniform1i(this.loc.uPeel, 0);
+
+    // e) složit na plátno přes neprůhlednou scénu a podložku
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, w, h);
+    this._quad(T.cAcc, () => {
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    });
+
+    gl.enable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
+    gl.depthMask(true);
+    gl.activeTexture(gl.TEXTURE0);
+    this._setClear();
+    return true;
+  }
+
+  /** Nakreslí texturu přes celou plochu aktuálního cíle. */
+  _quad(tex, blend) {
+    const gl = this.gl;
+    gl.useProgram(this.quadProg);
+    gl.disableVertexAttribArray(1);
+    gl.disableVertexAttribArray(2);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuf);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.uniform1i(this.quadLoc.uTex, 3);
+    gl.disable(gl.DEPTH_TEST);
+    blend();
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    gl.enable(gl.DEPTH_TEST);
+  }
+
+  /** Pomocné textury a framebuffery ve velikosti plátna (vytvoří se až když jsou potřeba). */
+  _peelTargets(w, h) {
+    if (this.peel && this.peel.w === w && this.peel.h === h) return this.peel;
+    this._freePeel();
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE3);
+    const tex = (internal, format, type) => {
+      const t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, h, 0, format, type, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      return t;
+    };
+    // hloubka ve float32: porovnání "je za předchozí vrstvou" musí být přesné
+    const depth = () => tex(gl.DEPTH_COMPONENT32F, gl.DEPTH_COMPONENT, gl.FLOAT);
+    const color = () => tex(gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE);
+    const T = { w, h, dOpq: depth(), dPeel: [depth(), depth()], cPeel: color(), cAcc: color() };
+    let ok = true;
+    const fb = (c, d) => {
+      const f = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, c, 0);
+      if (d) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, d, 0);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) ok = false;
+      return f;
+    };
+    T.fbOpq = fb(T.cPeel, T.dOpq);
+    T.fbPeel = [fb(T.cPeel, T.dPeel[0]), fb(T.cPeel, T.dPeel[1])];
+    T.fbAcc = fb(T.cAcc, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.activeTexture(gl.TEXTURE0);
+    this.peel = T;
+    if (!ok) {
+      console.warn('View3mf: přesná průhlednost nejde (framebuffer), použije se jednoduchá.');
+      this._freePeel();
+      this.canPeel = false;
+      return null;
+    }
+    return T;
+  }
+
+  _freePeel() {
+    const T = this.peel, gl = this.gl;
+    if (!T) return;
+    [T.fbOpq, T.fbAcc, ...T.fbPeel].forEach(f => f && gl.deleteFramebuffer(f));
+    [T.dOpq, T.cPeel, T.cAcc, ...T.dPeel].forEach(t => t && gl.deleteTexture(t));
+    this.peel = null;
+  }
+
+  _bindModelAttribs() {
+    const gl = this.gl;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buf.pos);
+    gl.enableVertexAttribArray(this.loc.aPos);
+    gl.vertexAttribPointer(this.loc.aPos, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buf.ex);
+    gl.enableVertexAttribArray(this.loc.aEx);
+    gl.vertexAttribPointer(this.loc.aEx, 1, gl.FLOAT, false, 0, 0);
+    if (!this.useDeriv && this.loc.aNrm >= 0) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.buf.nrm);
+      gl.enableVertexAttribArray(this.loc.aNrm);
+      gl.vertexAttribPointer(this.loc.aNrm, 3, gl.FLOAT, false, 0, 0);
     }
   }
 
@@ -799,6 +1132,8 @@ class Viewer {
       canvas: this.canvas.width + '×' + this.canvas.height,
       trojuhelniku: this.mesh ? this.mesh.count/3 : 0,
       paleta: this.palette.join(' '),
+      pruhlednych: this.opacity.filter(o => o < 1).length,
+      pruhlednost: this._peelLayers() ? 'přesná, ' + this._peelLayers() + ' vrstev' : 'jednoduchá',
       pixelRoh: rgba(2, 2),
       pixelStred: rgba(this.canvas.width >> 1, this.canvas.height >> 1),
       kontextZtracen: gl.isContextLost(),
@@ -825,6 +1160,8 @@ class Viewer {
     gl.deleteTexture(this.palTex);
     gl.deleteProgram(this.prog);
     gl.deleteProgram(this.bedProg);
+    this._freePeel();
+    if (this.quadProg) { gl.deleteProgram(this.quadProg); gl.deleteBuffer(this.quadBuf); }
   }
 }
 

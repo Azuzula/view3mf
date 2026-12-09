@@ -600,6 +600,12 @@
       const headEnd = text.indexOf('>', os);
       const id = attrStr(text, os, headEnd, 'id="');
       const t = itemT.get(id);
+      // Zrcadlení (záporný determinant) obrátí směr trojúhelníků. Vrcholy se
+      // pak zapisují v opačném pořadí, aby přední strana zůstala venku —
+      // na tom závisí vykreslení průhledných barev.
+      const flip = !!t && (t[0]*(t[4]*t[8] - t[5]*t[7])
+                         - t[1]*(t[3]*t[8] - t[5]*t[6])
+                         + t[2]*(t[3]*t[7] - t[4]*t[6])) < 0;
       const ranges = volRanges.get(id) || [];
 
       await step('objekt ' + (++objIndex) + ': vrcholy');
@@ -657,6 +663,8 @@
 
         let base = 1;
         for(const r of ranges) if(idx >= r.first && idx <= r.last) base = r.extruder;
+        // pořadí pro zápis; dělení malování potřebuje původní ia, ib, ic
+        const jb = flip ? ic : ib, jc = flip ? ib : ic;
 
         const ks = tag.indexOf('slic3rpe:mmu_segmentation="');
         let code = null;
@@ -671,8 +679,8 @@
           pos.room(9);
           const n = pos.n, A = pos.a;
           A[n]   = VA[ia*3]; A[n+1] = VA[ia*3+1]; A[n+2] = VA[ia*3+2];
-          A[n+3] = VA[ib*3]; A[n+4] = VA[ib*3+1]; A[n+5] = VA[ib*3+2];
-          A[n+6] = VA[ic*3]; A[n+7] = VA[ic*3+1]; A[n+8] = VA[ic*3+2];
+          A[n+3] = VA[jb*3]; A[n+4] = VA[jb*3+1]; A[n+5] = VA[jb*3+2];
+          A[n+6] = VA[jc*3]; A[n+7] = VA[jc*3+1]; A[n+8] = VA[jc*3+2];
           pos.n += 9;
           exs.room(1); exs.a[exs.n++] = base;
           continue;
@@ -694,8 +702,8 @@
           pos.room(9);
           const n = pos.n, A = pos.a;
           A[n]   = VA[ia*3]; A[n+1] = VA[ia*3+1]; A[n+2] = VA[ia*3+2];
-          A[n+3] = VA[ib*3]; A[n+4] = VA[ib*3+1]; A[n+5] = VA[ib*3+2];
-          A[n+6] = VA[ic*3]; A[n+7] = VA[ic*3+1]; A[n+8] = VA[ic*3+2];
+          A[n+3] = VA[jb*3]; A[n+4] = VA[jb*3+1]; A[n+5] = VA[jb*3+2];
+          A[n+6] = VA[jc*3]; A[n+7] = VA[jc*3+1]; A[n+8] = VA[jc*3+2];
           pos.n += 9;
           exs.room(1); exs.a[exs.n++] = ex;
           continue;
@@ -709,7 +717,8 @@
         for(const pc of pieces){
           const ex = pc.state === 0 ? base : pc.state;
           if(ex > maxExtruder) maxExtruder = ex;
-          const [pa,pb,pc2] = pc.tri;
+          const pa = pc.tri[0];
+          const pb = flip ? pc.tri[2] : pc.tri[1], pc2 = flip ? pc.tri[1] : pc.tri[2];
           const n = pos.n;
           pos.a[n]=pa[0];   pos.a[n+1]=pa[1]; pos.a[n+2]=pa[2];
           pos.a[n+3]=pb[0]; pos.a[n+4]=pb[1]; pos.a[n+5]=pb[2];
@@ -790,7 +799,7 @@ const api = {
   readZip, parseAny, parseOBJ, parseMTL,
   parseSTLBinary, parseSTLAscii, isBinarySTL,
   decodeSegmentation, tessellate,
-  version: '1.0.1',
+  version: '1.2.0',
 };
 
 root.View3mf = Object.assign(root.View3mf || {}, api);

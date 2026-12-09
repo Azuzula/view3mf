@@ -89,7 +89,8 @@ for (let i = 0; i < m.faceExtruder.length; i++)
   sitOnBed: true,         // sit the model on the bed instead of centering it
   background: null,       // null = transparent background, otherwise '#RRGGBB'
   ambient: 0.44,          // base lighting
-  material: { gloss: 0.18 },
+  material: { gloss: 0.18, opacity: 1 },   // opacity: 1 = solid, 0 = invisible
+  transparency: { layers: 6 },  // exactly computed transparent layers, 0 = simple method
 
   controls: {
     mode: 'orbit',        // 'orbit' like a slicer | 'turntable' vertical axis only | 'free'
@@ -125,6 +126,8 @@ viewer.setModel(model)              // a model from View3mf.parse()
 viewer.setPalette(['#E8532F', …])   // the whole palette at once
 viewer.setColor(0, '#2B2B2B')       // a single color, 0-based index
 viewer.setMaterial(0, { gloss: .8 })   // index, or null for all colors
+viewer.setMaterial(2, { opacity: .35 })   // transparency of one color (0–1)
+viewer.getOpacity()                 // opacity of all colors
 viewer.setOptions({ upAxis: 'y', bed: { enabled: true } })   // merges into current options
 viewer.resetView()                  // jump to the default view
 viewer.home()                       // smooth return to the default view
@@ -137,6 +140,16 @@ viewer.dispose()                    // clean up
 Recoloring is instant. Only a small color lookup table is sent to the GPU;
 the geometry itself is never touched — for a 900,000-triangle model that's a
 few hundred bytes instead of 30 MB.
+Changing gloss and transparency is just as instant.
+
+Transparency is exact per pixel (depth peeling): transparent surfaces are
+peeled off layer by layer from the camera, so neither the model's shape nor
+the triangle order in the file matters. The first `transparency.layers` layers
+(default 6) are composited exactly; anything further back is blended in at
+once. More layers = more accurate, but each layer is one extra draw of the
+transparent colors — lower it for weak GPUs and huge models. Without WebGL2,
+or with `layers: 0`, a simple fast method is used that gets the order wrong
+when several walls overlap.
 
 ---
 
@@ -145,6 +158,7 @@ few hundred bytes instead of 30 MB.
 ```js
 const panel = new View3mf.Panel('#palette', viewer, {
   gloss: true,                       // show a gloss slider
+  opacity: true,                     // show a transparency slider (all colors)
   actions: true,                     // "random palette" / "reset" buttons
   onChange(index, hex) { … },
 });

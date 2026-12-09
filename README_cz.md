@@ -88,7 +88,8 @@ for (let i = 0; i < m.faceExtruder.length; i++)
   sitOnBed: true,         // posadit model na podložku místo vystředění
   background: null,       // null = průhledné pozadí, jinak '#RRGGBB'
   ambient: 0.44,          // základní osvětlení
-  material: { gloss: 0.18 },
+  material: { gloss: 0.18, opacity: 1 },   // opacity: 1 = plné, 0 = neviditelné
+  transparency: { layers: 6 },  // přesně počítané průhledné vrstvy, 0 = jednoduchá metoda
 
   controls: {
     mode: 'orbit',        // 'orbit' jako slicer | 'turntable' jen svislá osa | 'free' volné
@@ -124,6 +125,8 @@ viewer.setModel(model)              // model z View3mf.parse()
 viewer.setPalette(['#E8532F', …])   // celá paleta najednou
 viewer.setColor(0, '#2B2B2B')       // jedna barva, index od 0
 viewer.setMaterial(0, { gloss: .8 })   // index nebo null pro všechny
+viewer.setMaterial(2, { opacity: .35 })   // průhlednost jedné barvy (0–1)
+viewer.getOpacity()                 // neprůhlednost všech barev
 viewer.setOptions({ upAxis: 'y', bed: { enabled: true } })   // slučuje se s tím, co už platí
 viewer.resetView()                  // skok do výchozí polohy
 viewer.home()                       // plynulý návrat
@@ -135,6 +138,15 @@ viewer.dispose()                    // uklidit
 
 Přebarvení je okamžité. Do grafiky se posílá jen malá tabulka barev, geometrie
 se nedotýká — u modelu s 900 000 trojúhelníky je to pár set bajtů místo 30 MB.
+Stejně okamžitá je změna lesku a průhlednosti.
+
+Průhlednost je přesná na každém pixelu (depth peeling): průhledné plochy se
+odloupávají po vrstvách od kamery, takže nezáleží na tvaru modelu ani na pořadí
+trojúhelníků v souboru. Prvních `transparency.layers` vrstev (výchozí 6) se
+skládá přesně, co je ještě dál, se přimíchá najednou. Víc vrstev = přesnější,
+ale každá vrstva znamená jedno vykreslení průhledných barev navíc; u slabších
+grafik a obřích modelů se dá snížit. Bez WebGL2 nebo s `layers: 0` se použije
+jednoduchá rychlá metoda, která u víc stěn za sebou pořadí plete.
 
 ---
 
@@ -143,6 +155,7 @@ se nedotýká — u modelu s 900 000 trojúhelníky je to pár set bajtů místo
 ```js
 const panel = new View3mf.Panel('#paleta', viewer, {
   gloss: true,                       // posuvník lesku
+  opacity: true,                     // posuvník průhlednosti (pro všechny barvy)
   actions: true,                     // tlačítka náhodná paleta / původní
   onChange(index, hex) { … },
 });
