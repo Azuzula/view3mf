@@ -76,9 +76,15 @@
        bity 0–1  počet dělených stran (00 = neděleno)
        bity 2–3  extruder, ale 11 je escape
        escape    další 4 bity, extruder = 3 + extra
-     Ověřeno na PrusaSlicer 2.9.6, MmPaintingVersion 1.
+     Ověřeno na PrusaSlicer 2.9.6, MmPaintingVersion 1 i 2.
+
+     Hloubka stromu nemá v PrusaSliceru pevný strop — záleží na velikosti
+     trojúhelníku a jemnosti štětce (u malého Benchyho běžně 10 úrovní).
+     Strom se proto musí přečíst celý: kdyby se podstrom přeskočil, zbytek
+     bitů by se četl posunutě a barvy i dělení by byly nesmysl.
+     MAX_DEPTH je jen pojistka proti poškozeným datům.
      ================================================================ */
-  const MAX_DEPTH = 6;
+  const MAX_DEPTH = 48;
 
   /* hex znak -> hodnota, neplatný znak = 0 (stejně jako dřív NaN & 1) */
   const HEXVAL = new Uint8Array(128);
@@ -90,16 +96,19 @@
   function bitReader(hex){
     const L = hex.length;
     let p = 0;
-    return { read(k){
-      let v = 0;
-      for(let i = 0; i < k; i++, p++){
-        const ci = L - 1 - (p >> 2);
-        if(ci < 0) continue;
-        const c = hex.charCodeAt(ci);
-        v |= (((c < 128 ? HEXVAL[c] : 0) >> (p & 3)) & 1) << i;
-      }
-      return v;
-    } };
+    return {
+      // chybějící bity za koncem kódu se čtou jako nuly (zkrácené úvodní nuly)
+      read(k){
+        let v = 0;
+        for(let i = 0; i < k; i++, p++){
+          const ci = L - 1 - (p >> 2);
+          if(ci < 0) continue;
+          const c = hex.charCodeAt(ci);
+          v |= (((c < 128 ? HEXVAL[c] : 0) >> (p & 3)) & 1) << i;
+        }
+        return v;
+      },
+    };
   }
 
   function decodeNode(r, depth){
@@ -115,7 +124,7 @@
       }
       return { state:s };
     }
-    if(depth >= MAX_DEPTH) return { state:0 };
+    if(depth >= MAX_DEPTH) throw new Error('příliš hluboký strom');
     const specialSide = r.read(2);
     const children = [];
     for(let i=0;i<split+1;i++) children.push(decodeNode(r, depth+1));
@@ -124,6 +133,8 @@
 
   function decodeSegmentation(hex){
     if(!hex) return { state:0 };
+    // Poškozený (nesmyslně hluboký) kód se nekreslí napůl rozjetý —
+    // celý trojúhelník dostane výchozí barvu svého dílu.
     try { return decodeNode(bitReader(hex.trim()), 0); }
     catch(e){ return { state:0, bad:true }; }
   }
@@ -173,7 +184,7 @@
   /** Vrátí listy stromu jako trojice bodů + stav. */
   function tessellate(node, tri, out, depth){
     if(node.state !== undefined){ out.push({ tri, state:node.state }); return; }
-    if(depth > 8){ out.push({ tri, state:0 }); return; }
+    // hloubku už hlídá dekodér, tady se nic neusekává
     const kids = children(tri, node.split, node.specialSide);
     node.children.forEach((ch, i) => {
       if(kids[i]) tessellate(ch, kids[i], out, depth + 1);
@@ -575,7 +586,7 @@
     const exs = growable(1 << 16, Int32Array);
     const codeTally = new Map();
     const nodeCache = new Map();   // kód -> dekódovaný strom; kódy se hodně opakují
-    let painted = 0, splits = 0, total = 0, maxExtruder = 1;
+    let painted = 0, splits = 0, badCodes = 0, total = 0, maxExtruder = 1;
 
     // Po kolika trojúhelnících pustit prohlížeč nadechnout a ukázat postup.
     const YIELD_EVERY = 1 << 17;
@@ -674,6 +685,7 @@
           node = decodeSegmentation(code);
           if(nodeCache.size < 100000) nodeCache.set(code, node);
         }
+        if(node.bad) badCodes++;
 
         if(!hasSplit(node)){
           // celý trojúhelník jednou barvou, nic se nedělí
@@ -719,7 +731,7 @@
       positions: pos.out().slice(),
       faceExtruder: exs.out().slice(),
       palette, paletteMeta,
-      stats:{ format:'3MF', total, painted, splits, paintVersion, appName,
+      stats:{ format:'3MF', total, painted, splits, badCodes, paintVersion, appName,
               rendered: exs.n, extruders: palette.length,
               virtual: paletteMeta.filter(x => x.virtual).length },
       codeTally,
@@ -778,7 +790,7 @@ const api = {
   readZip, parseAny, parseOBJ, parseMTL,
   parseSTLBinary, parseSTLAscii, isBinarySTL,
   decodeSegmentation, tessellate,
-  version: '1.0.0',
+  version: '1.0.1',
 };
 
 root.View3mf = Object.assign(root.View3mf || {}, api);
