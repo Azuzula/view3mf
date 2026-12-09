@@ -80,12 +80,26 @@
      ================================================================ */
   const MAX_DEPTH = 6;
 
+  /* hex znak -> hodnota, neplatný znak = 0 (stejně jako dřív NaN & 1) */
+  const HEXVAL = new Uint8Array(128);
+  for(let i = 0; i < 10; i++) HEXVAL[48 + i] = i;
+  for(let i = 0; i < 6; i++){ HEXVAL[65 + i] = 10 + i; HEXVAL[97 + i] = 10 + i; }
+
+  /** Čte bity přímo z řetězce, bez mezipolí. Bit p leží v nibblu
+      (p >> 2) počítáno od konce řetězce, na pozici p & 3. */
   function bitReader(hex){
-    const nib = hex.split('').reverse().map(c => parseInt(c, 16));
-    const bits = [];
-    for(const n of nib) bits.push(n & 1, (n>>1) & 1, (n>>2) & 1, (n>>3) & 1);
+    const L = hex.length;
     let p = 0;
-    return { read(k){ let v = 0; for(let i=0;i<k;i++) v |= (bits[p++]||0) << i; return v; } };
+    return { read(k){
+      let v = 0;
+      for(let i = 0; i < k; i++, p++){
+        const ci = L - 1 - (p >> 2);
+        if(ci < 0) continue;
+        const c = hex.charCodeAt(ci);
+        v |= (((c < 128 ? HEXVAL[c] : 0) >> (p & 3)) & 1) << i;
+      }
+      return v;
+    } };
   }
 
   function decodeNode(r, depth){
@@ -248,28 +262,34 @@
     const a = i + name.length;
     return s.slice(a, s.indexOf('"', a));
   }
-  function attrNum(s, from, to, name){
-    const v = attrStr(s, from, to, name);
-    return v === null ? null : parseFloat(v);
-  }
 
-  /** 3MF používá řádkovou konvenci: 12 čísel = 3×3 po řádcích, pak posun. */
-  function applyTransform(t, x, y, z){
-    if(!t) return [x,y,z];
-    return [
-      x*t[0] + y*t[3] + z*t[6] + t[9],
-      x*t[1] + y*t[4] + z*t[7] + t[10],
-      x*t[2] + y*t[5] + z*t[8] + t[11],
-    ];
-  }
-
-  /** Pole Float32 rostoucí zdvojnásobením. */
-  function growable(cap){
-    return { a:new Float32Array(cap), n:0,
+  /** Typované pole rostoucí zdvojnásobením (výchozí Float32). */
+  function growable(cap, Type){
+    Type = Type || Float32Array;
+    return { a:new Type(cap), n:0,
       room(k){ if(this.n + k <= this.a.length) return;
         let c = this.a.length; while(this.n + k > c) c *= 2;
-        const b = new Float32Array(c); b.set(this.a.subarray(0, this.n)); this.a = b; },
+        const b = new Type(c); b.set(this.a.subarray(0, this.n)); this.a = b; },
       out(){ return this.a.subarray(0, this.n); } };
+  }
+
+  /** Celé nezáporné číslo hned za `name` uvnitř krátkého tagu, jinak -1. */
+  function tagInt(tag, name){
+    const i = tag.indexOf(name);
+    if(i < 0) return -1;
+    let p = i + name.length, v = 0, any = false;
+    for(;;){
+      const c = tag.charCodeAt(p++);
+      if(c < 48 || c > 57) break;
+      v = v*10 + (c - 48); any = true;
+    }
+    return any ? v : -1;
+  }
+  /** Desetinné číslo za `name` uvnitř krátkého tagu (parseFloat skončí na uvozovce).
+      Chybějící atribut = 0, stejně jako dřív (null se v násobení chová jako 0). */
+  function tagNum(tag, name){
+    const i = tag.indexOf(name);
+    return i < 0 ? 0 : parseFloat(tag.slice(i + name.length, i + name.length + 64));
   }
 
   /* ================================================================
@@ -552,9 +572,13 @@
     }
 
     const pos = growable(1 << 18);
-    const exList = [];
+    const exs = growable(1 << 16, Int32Array);
     const codeTally = new Map();
+    const nodeCache = new Map();   // kód -> dekódovaný strom; kódy se hodně opakují
     let painted = 0, splits = 0, total = 0, maxExtruder = 1;
+
+    // Po kolika trojúhelnících pustit prohlížeč nadechnout a ukázat postup.
+    const YIELD_EVERY = 1 << 17;
 
     let op = 0, objIndex = 0;
     while(true){
@@ -569,54 +593,107 @@
 
       await step('objekt ' + (++objIndex) + ': vrcholy');
 
+      /* Vrcholy rovnou do plochého pole (x,y,z,x,y,z…), už transformované.
+         Každý atribut se hledá jen uvnitř svého tagu — hledání přes indexOf
+         v celém textu by u chybějícího atributu prolezlo zbytek souboru.  */
       const vs = text.indexOf('<vertices>', os);
       const ve = text.indexOf('</vertices>', vs);
-      const verts = [];
+      const V = growable(Math.max(1024, ((ve - vs) / 40 | 0) * 3), Float64Array);
       let p = vs;
       while(true){
         const i = text.indexOf('<vertex ', p);
         if(i < 0 || i > ve) break;
         const e = text.indexOf('/>', i);
-        verts.push(applyTransform(t,
-          attrNum(text, i, e, 'x="'), attrNum(text, i, e, 'y="'), attrNum(text, i, e, 'z="')));
+        const tag = text.slice(i, e);
+        const x = tagNum(tag, 'x="'), y = tagNum(tag, 'y="'), z = tagNum(tag, 'z="');
+        V.room(3);
+        const n = V.n;
+        // 3MF používá řádkovou konvenci: 12 čísel = 3×3 po řádcích, pak posun
+        if(t){
+          V.a[n]   = x*t[0] + y*t[3] + z*t[6] + t[9];
+          V.a[n+1] = x*t[1] + y*t[4] + z*t[7] + t[10];
+          V.a[n+2] = x*t[2] + y*t[5] + z*t[8] + t[11];
+        } else { V.a[n] = x; V.a[n+1] = y; V.a[n+2] = z; }
+        V.n += 3;
         p = e;
       }
+      const VA = V.a, vCount = V.n / 3;
+      const pt = k => [VA[k*3], VA[k*3+1], VA[k*3+2]];
 
       await step('objekt ' + objIndex + ': trojúhelníky');
 
       const ts = text.indexOf('<triangles>', ve);
       const te = text.indexOf('</triangles>', ts);
+      // odhad počtu trojúhelníků jen pro procenta v onStep
+      const estTri = Math.max(1, (te - ts) / 45);
       p = ts;
       let ti = 0;
       while(true){
         const i = text.indexOf('<triangle ', p);
         if(i < 0 || i > te) break;
         const e = text.indexOf('/>', i);
-        const a = verts[attrNum(text, i, e, 'v1="')];
-        const b = verts[attrNum(text, i, e, 'v2="')];
-        const c = verts[attrNum(text, i, e, 'v3="')];
-        const code = attrStr(text, i, e, 'slic3rpe:mmu_segmentation="');
+        const tag = text.slice(i, e);
         p = e;
         const idx = ti++;
-        if(!a || !b || !c) continue;
+
+        if(onStep && (idx & (YIELD_EVERY - 1)) === YIELD_EVERY - 1)
+          await step('objekt ' + objIndex + ': trojúhelníky ' +
+                     Math.min(99, Math.round(idx / estTri * 100)) + ' %');
+
+        const ia = tagInt(tag, 'v1="'), ib = tagInt(tag, 'v2="'), ic = tagInt(tag, 'v3="');
+        if(ia < 0 || ib < 0 || ic < 0 || ia >= vCount || ib >= vCount || ic >= vCount) continue;
         total++;
 
         let base = 1;
         for(const r of ranges) if(idx >= r.first && idx <= r.last) base = r.extruder;
 
-        let pieces;
-        if(code){
-          painted++;
-          if(codeTally.size < 400) codeTally.set(code, (codeTally.get(code)||0) + 1);
-          const node = decodeSegmentation(code);
-          if(hasSplit(node)) splits++;
-          pieces = [];
-          tessellate(node, [a,b,c], pieces, 0);
-        } else {
-          pieces = [{ tri:[a,b,c], state:0 }];
+        const ks = tag.indexOf('slic3rpe:mmu_segmentation="');
+        let code = null;
+        if(ks >= 0){
+          const a0 = ks + 27;
+          code = tag.slice(a0, tag.indexOf('"', a0));
         }
 
+        if(!code){
+          // nejčastější případ: nemalovaný trojúhelník, rovnou do bufferu
+          if(base > maxExtruder) maxExtruder = base;
+          pos.room(9);
+          const n = pos.n, A = pos.a;
+          A[n]   = VA[ia*3]; A[n+1] = VA[ia*3+1]; A[n+2] = VA[ia*3+2];
+          A[n+3] = VA[ib*3]; A[n+4] = VA[ib*3+1]; A[n+5] = VA[ib*3+2];
+          A[n+6] = VA[ic*3]; A[n+7] = VA[ic*3+1]; A[n+8] = VA[ic*3+2];
+          pos.n += 9;
+          exs.room(1); exs.a[exs.n++] = base;
+          continue;
+        }
+
+        painted++;
+        if(codeTally.size < 400) codeTally.set(code, (codeTally.get(code)||0) + 1);
+        let node = nodeCache.get(code);
+        if(!node){
+          node = decodeSegmentation(code);
+          if(nodeCache.size < 100000) nodeCache.set(code, node);
+        }
+
+        if(!hasSplit(node)){
+          // celý trojúhelník jednou barvou, nic se nedělí
+          const ex = node.state === 0 ? base : node.state;
+          if(ex > maxExtruder) maxExtruder = ex;
+          pos.room(9);
+          const n = pos.n, A = pos.a;
+          A[n]   = VA[ia*3]; A[n+1] = VA[ia*3+1]; A[n+2] = VA[ia*3+2];
+          A[n+3] = VA[ib*3]; A[n+4] = VA[ib*3+1]; A[n+5] = VA[ib*3+2];
+          A[n+6] = VA[ic*3]; A[n+7] = VA[ic*3+1]; A[n+8] = VA[ic*3+2];
+          pos.n += 9;
+          exs.room(1); exs.a[exs.n++] = ex;
+          continue;
+        }
+
+        splits++;
+        const pieces = [];
+        tessellate(node, [pt(ia), pt(ib), pt(ic)], pieces, 0);
         pos.room(pieces.length * 9);
+        exs.room(pieces.length);
         for(const pc of pieces){
           const ex = pc.state === 0 ? base : pc.state;
           if(ex > maxExtruder) maxExtruder = ex;
@@ -626,7 +703,7 @@
           pos.a[n+3]=pb[0]; pos.a[n+4]=pb[1]; pos.a[n+5]=pb[2];
           pos.a[n+6]=pc2[0];pos.a[n+7]=pc2[1];pos.a[n+8]=pc2[2];
           pos.n += 9;
-          exList.push(ex);
+          exs.a[exs.n++] = ex;
         }
       }
       op = objEnd;
@@ -640,10 +717,10 @@
 
     return {
       positions: pos.out().slice(),
-      faceExtruder: Int32Array.from(exList),
+      faceExtruder: exs.out().slice(),
       palette, paletteMeta,
       stats:{ format:'3MF', total, painted, splits, paintVersion, appName,
-              rendered: exList.length, extruders: palette.length,
+              rendered: exs.n, extruders: palette.length,
               virtual: paletteMeta.filter(x => x.virtual).length },
       codeTally,
     };
